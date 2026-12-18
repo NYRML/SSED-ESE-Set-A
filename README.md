@@ -220,6 +220,8 @@ Best of Luck
 
 This fork preserves the supplied application and adds containerization, Kubernetes manifests, Prometheus, Grafana, and a submission report. The deployment uses the images [nyrml/bookstore-frontend:set-a](https://hub.docker.com/r/nyrml/bookstore-frontend) and [nyrml/bookstore-backend:set-a](https://hub.docker.com/r/nyrml/bookstore-backend).
 
+Fork: https://github.com/NYRML/SSED-ESE-Set-A. Pull Request: https://github.com/atindeRR/SSED-ESE-Set-A/pull/27.
+
 ### Local Docker Compose check
 
 ```sh
@@ -236,8 +238,16 @@ Application: http://localhost:8080. Prometheus: http://localhost:9090. Grafana: 
 
 ### Kubernetes deployment
 
+The verified local cluster used Kind because Minikube's Kubernetes binary downloads were too slow on this machine. Docker Hub briefly rate-limited pulls from the Kind node, so the images were loaded from Docker Desktop and the application Deployments use `IfNotPresent`.
+
 ```sh
-minikube start --driver=docker
+kind create cluster --name bookstore --image kindest/node:v1.37.0
+docker pull postgres:16-alpine
+docker pull prom/prometheus:v3.1.0
+docker pull grafana/grafana:11.4.0
+kind load docker-image nyrml/bookstore-frontend:set-a nyrml/bookstore-backend:set-a --name bookstore
+# If Docker Hub rate-limits the Kind node, load the other local images too.
+kind load docker-image postgres:16-alpine prom/prometheus:v3.1.0 grafana/grafana:11.4.0 --name bookstore
 # Replace the demo placeholders in k8s/02-secret.yaml before a shared deployment.
 kubectl apply -k .
 kubectl rollout status deployment/postgres -n bookstore
@@ -246,14 +256,23 @@ kubectl rollout status deployment/frontend -n bookstore
 kubectl get pods -n bookstore
 kubectl get svc -n bookstore
 kubectl get pvc -n bookstore
-kubectl -n bookstore port-forward svc/frontend 8080:80
+kubectl -n bookstore port-forward svc/frontend 8081:80
 ```
 
-The backend uses `postgres.bookstore.svc.cluster.local` through libpq environment variables. The frontend Nginx proxies `/api/` to the backend Service. The frontend is also exposed through a NodePort; `k8s/07-ingress.yaml` is optional if an ingress controller is installed. The optional `k8s/08-hpa.yaml` requires metrics-server. Prometheus and Grafana can be accessed with `kubectl -n bookstore port-forward svc/prometheus 9090:9090` and `kubectl -n bookstore port-forward svc/grafana 3001:3000`.
+If Kind reports a missing multiarchitecture blob while loading the PostgreSQL, Prometheus, or Grafana images on ARM64, import only the local ARM64 variant:
+
+```sh
+for img in postgres:16-alpine prom/prometheus:v3.1.0 grafana/grafana:11.4.0; do
+  docker image save --platform linux/arm64 "$img" |
+    docker exec --privileged -i bookstore-control-plane ctr --namespace=k8s.io images import --platform linux/arm64 --snapshotter=overlayfs -
+done
+```
+
+The backend uses `postgres.bookstore.svc.cluster.local` through libpq environment variables. The frontend Nginx proxies `/api/` to the backend Service. The frontend is also exposed through a NodePort; `k8s/07-ingress.yaml` is optional if an ingress controller is installed. The optional `k8s/08-hpa.yaml` requires metrics-server. The verified application URL is http://localhost:8081 while the port-forward runs. Prometheus and Grafana can be accessed with `kubectl -n bookstore port-forward svc/prometheus 9091:9090` and `kubectl -n bookstore port-forward svc/grafana 3003:3000`. Grafana uses admin and the password configured in `k8s/02-secret.yaml` for this local demo.
 
 ### Monitoring and alert
 
-Prometheus scrapes `backend.bookstore.svc.cluster.local:3000/metrics` and Kubernetes cAdvisor. Grafana provisions the **Online Bookstore Monitoring** dashboard from `grafana/online-bookstore-monitoring.json`, with panels for request rate, status codes, container CPU, and backend availability.
+Prometheus scrapes `backend.bookstore.svc.cluster.local:3000/metrics` and Kubernetes cAdvisor through the Kubernetes API node proxy, which keeps TLS validation enabled. Both targets were verified UP in the Kind cluster. Grafana provisions the **Online Bookstore Monitoring** dashboard from `grafana/online-bookstore-monitoring.json`, with panels for request rate, status codes, container CPU, and backend availability.
 
 ```promql
 sum(rate(http_requests_total[5m]))

@@ -14,7 +14,7 @@ spec:
       containers:
         - name: frontend
           image: nyrml/bookstore-frontend:set-a
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           ports: [{name: http, containerPort: 80}]
           readinessProbe:
             httpGet: {path: /, port: http}
