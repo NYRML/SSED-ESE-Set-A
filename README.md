@@ -213,3 +213,54 @@ An example error-rate expression, if the relevant metric labels are available:
 ---
 
 Best of Luck
+
+---
+
+## Implementation and reproduction
+
+This fork preserves the supplied application and adds containerization, Kubernetes manifests, Prometheus, Grafana, and a submission report. The deployment uses the images [nyrml/bookstore-frontend:set-a](https://hub.docker.com/r/nyrml/bookstore-frontend) and [nyrml/bookstore-backend:set-a](https://hub.docker.com/r/nyrml/bookstore-backend).
+
+### Local Docker Compose check
+
+```sh
+cp .env.example .env
+# Replace POSTGRES_PASSWORD in .env with a random local value.
+docker compose up -d --build
+curl -fsS http://localhost:8080/api/books
+curl -fsS -X POST http://localhost:8080/api/orders -H 'Content-Type: application/json' -d '{"bookIds":[1]}'
+curl -fsS http://localhost:3000/health
+curl -fsS http://localhost:3000/metrics
+```
+
+Application: http://localhost:8080. Prometheus: http://localhost:9090. Grafana: http://localhost:3001 (admin; password from local `.env`). Docker Compose is a convenient fallback and uses `prometheus/prometheus.compose.yml` and `grafana/datasource.compose.yaml`; it cannot supply Kubernetes cAdvisor CPU data.
+
+### Kubernetes deployment
+
+```sh
+minikube start --driver=docker
+# Replace the demo placeholders in k8s/02-secret.yaml before a shared deployment.
+kubectl apply -k .
+kubectl rollout status deployment/postgres -n bookstore
+kubectl rollout status deployment/backend -n bookstore
+kubectl rollout status deployment/frontend -n bookstore
+kubectl get pods -n bookstore
+kubectl get svc -n bookstore
+kubectl get pvc -n bookstore
+kubectl -n bookstore port-forward svc/frontend 8080:80
+```
+
+The backend uses `postgres.bookstore.svc.cluster.local` through libpq environment variables. The frontend Nginx proxies `/api/` to the backend Service. The frontend is also exposed through a NodePort; `k8s/07-ingress.yaml` is optional if an ingress controller is installed. The optional `k8s/08-hpa.yaml` requires metrics-server. Prometheus and Grafana can be accessed with `kubectl -n bookstore port-forward svc/prometheus 9090:9090` and `kubectl -n bookstore port-forward svc/grafana 3001:3000`.
+
+### Monitoring and alert
+
+Prometheus scrapes `backend.bookstore.svc.cluster.local:3000/metrics` and Kubernetes cAdvisor. Grafana provisions the **Online Bookstore Monitoring** dashboard from `grafana/online-bookstore-monitoring.json`, with panels for request rate, status codes, container CPU, and backend availability.
+
+```promql
+sum(rate(http_requests_total[5m]))
+sum by (status_code) (http_requests_total)
+sum(rate(container_cpu_usage_seconds_total{namespace="bookstore", container!="", container!="POD"}[5m]))
+```
+
+The alert evaluates once a minute and fires only when the 5xx percentage exceeds 5 for two minutes. Its PromQL requires at least 0.05 requests/second over five minutes (roughly three requests/minute), so an idle service produces no alert. Grafana treats no data as OK. To test without affecting other users, a controlled local 5xx path may be temporarily added or a test-only metric source supplied; remove it afterwards.
+
+The PostgreSQL PVC is 1 GiB and Prometheus storage is ephemeral. For durable monitoring history, use a PVC. The checked-in Secret contains demo placeholders only; do not reuse them outside this local exercise.
